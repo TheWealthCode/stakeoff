@@ -1,6 +1,6 @@
 # StakeOff
 
-Online chess and snooker with virtual-coin stakes. Static pages + one Vercel function, Redis as the only database, no npm dependencies.
+Online chess and 8-ball pool with virtual-coin stakes. Static pages + one Vercel function, Redis as the only database, no npm dependencies.
 
 ## Deploy (GitHub + Vercel)
 1. Push this folder to a GitHub repository.
@@ -28,7 +28,8 @@ Online chess and snooker with virtual-coin stakes. Static pages + one Vercel fun
 
 ## Game rules
 - **Chess:** full rules, checked on the server.
-- **Snooker:** simplified. Turns alternate every stroke, any ball scores its value, potting the white gives the opponent 4. The frame ends when the table is cleared or after 60 strokes.
+- **8-ball:** 3D top-down table. Ball in hand after fouls, call a pocket for the 8, illegal breaks are re-racked. A frame is drawn after 150 shots. Every shot is simulated on the server. three.js (MIT) is bundled in `public/js/vendor`.
+- Old unfinished snooker matches are cancelled and their stakes returned the first time they are opened.
 - Running out of turn time loses (in chess, a lone king cannot win on time: it is a draw). It is applied the next time either player opens the site.
 
 ## Redis keys
