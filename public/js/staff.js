@@ -11,7 +11,7 @@ async function load() {
     return h('article', { class: 'card' },
       h('h3', {}, `${d.match.game}: ${d.match.players.join(' v ')}`),
       h('p', { class: 'muted' }, `Filed by ${d.by} · stake ${d.match.stake} · ${d.match.reason}`
-        + (d.match.scores ? ` · score ${d.match.scores.join('–')}` : '') + (d.match.moves ? ` · ${d.match.moves} moves` : '')),
+        + (d.match.shots ? ` · ${d.match.shots} shots` : '') + (d.match.moves ? ` · ${d.match.moves} moves` : '')),
       h('p', {}, d.reason),
       d.status === 'open'
         ? h('div', { class: 'row' }, note, h('button', { class: 'btn alt', onclick: () => decide('uphold') }, 'Keep result'),

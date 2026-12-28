@@ -1,12 +1,16 @@
 import { $, h, api, layout, toast, attempt, onSubmit, setCoins } from './ui.js';
 import { chessBoard, moveList } from './board.js';
-import { snookerTable, scoreBoard } from './table.js';
+import { poolTable, playerCards, fillNames } from './table.js';
+import { copyInvite } from './share.js';
 import { replay, newGame, playMove, gameStatus } from './shared/chess.js';
-import { newFrame } from './shared/snooker.js';
+import { newFrame } from './shared/pool.js';
 
 const app = $('#app');
 const params = new URLSearchParams(location.search);
 const me = await layout();
+// Each game keeps its own look.
+const setTheme = game => document.body.classList.toggle('theme-pool', game === 'pool');
+const GAME = { chess: 'Chess', pool: '8-ball', snooker: 'Snooker (retired)' };
 
 if (params.has('practice')) practice(params.get('practice'));
 else if (params.has('match') && me.user) matchPage(encodeURIComponent(params.get('match')));
@@ -16,7 +20,7 @@ else lobby();
 async function lobby() {
   const practiceLinks = h('div', { class: 'row' },
     h('a', { class: 'btn alt', href: '?practice=chess' }, 'Practise chess'),
-    h('a', { class: 'btn alt', href: '?practice=snooker' }, 'Practise snooker'));
+    h('a', { class: 'btn alt', href: '?practice=pool' }, 'Practise 8-ball'));
   const intro = h('section', {}, h('h1', {}, 'Play'),
     h('p', { class: 'muted' }, 'Practice is two players on one device: no account, no coins.'), practiceLinks);
   if (!me.user) {
@@ -27,7 +31,7 @@ async function lobby() {
   }
   const settings = await attempt(() => api('settings')) || {};
   const form = h('form', { class: 'card' }, h('h3', {}, 'New challenge'),
-    h('label', {}, 'Game', h('select', { name: 'game' }, h('option', { value: 'chess' }, 'Chess'), h('option', { value: 'snooker' }, 'Snooker'))),
+    h('label', {}, 'Game', h('select', { name: 'game' }, h('option', { value: 'chess' }, 'Chess'), h('option', { value: 'pool' }, '8-ball'))),
     h('label', {}, `Stake in coins (0 for a friendly, otherwise ${settings.minStake}–${settings.maxStake})`,
       h('input', { name: 'stake', type: 'number', min: 0, max: settings.maxStake, step: 1, value: 0, required: true })),
     h('p', { class: 'muted' }, `${settings.turnMinutes} minutes per turn.${settings.feePercent ? ` ${settings.feePercent}% fee on winnings.` : ''}`),
@@ -47,14 +51,16 @@ async function lobby() {
       const [o, m] = await Promise.all([api('matches/open'), api('matches/mine')]);
       setCoins(m.balance);
       open.replaceChildren(table(o.matches.filter(x => x.players[0] !== me.user.name).map(x => h('tr', {},
-        h('td', {}, x.game), h('td', {}, x.players[0]), h('td', {}, x.stake ? `${x.stake} coins` : 'friendly'),
+        h('td', {}, GAME[x.game]), h('td', {}, x.players[0]), h('td', {}, x.stake ? `${x.stake} coins` : 'friendly'),
         h('td', {}, h('button', { class: 'btn', onclick: () => attempt(async () => {
           await api(`matches/${x.id}/join`, {});
           location.search = `?match=${x.id}`;
         }) }, 'Join')))), 'No open challenges yet. Create one.'));
       mine.replaceChildren(table(m.matches.filter(x => x.status !== 'cancelled').map(x => h('tr', {},
-        h('td', {}, x.game), h('td', {}, x.players.join(' v ')), h('td', {}, x.status),
-        h('td', {}, h('a', { href: `?match=${x.id}` }, 'View')))), 'No matches yet.'));
+        h('td', {}, GAME[x.game]), h('td', {}, x.players.join(' v ')), h('td', {}, x.status),
+        h('td', {}, h('div', { class: 'row' }, h('a', { href: `?match=${x.id}` }, 'View'),
+          x.status === 'open' ? h('button', { class: 'btn small', type: 'button', onclick: () => copyInvite(x.id) }, 'Copy link') : '')))),
+      'No matches yet.'));
     });
     setTimeout(refresh, 8000);
   };
@@ -63,31 +69,12 @@ async function lobby() {
 
 // ---------- Practice (same device) ----------
 function practice(kind) {
+  const isPool = kind === 'pool';
+  setTheme(kind);
   const stage = h('div'), side = h('aside', { class: 'card' });
   app.replaceChildren(h('p', {}, h('a', { href: '/play.html' }, '← Back')),
-    h('h2', {}, `Practice ${kind === 'snooker' ? 'snooker' : 'chess'}`), h('div', { class: 'game-layout' }, stage, side));
-  if (kind === 'snooker') {
-    let frame = newFrame();
-    let shooting = false;
-    const table = snookerTable(stage, async shot => {
-      shooting = true;
-      frame = await table.animate(frame, shot);
-      shooting = false;
-      draw();
-    });
-    const draw = () => {
-      table.render(frame, true);
-      const text = frame.over ? (frame.winner === null ? 'Frame drawn.' : `Player ${frame.winner + 1} wins!`) : `Player ${frame.turn + 1} to play.`;
-      side.replaceChildren(scoreBoard(frame, ['Player 1', 'Player 2']),
-        h('p', {}, frame.last?.foul ? 'Foul: white potted (+4 to opponent). ' : '', text),
-        h('button', { class: 'btn alt', onclick: () => {
-          if (shooting) return toast('Wait for the balls to stop');
-          frame = newFrame(); draw();
-        } }, 'New frame'));
-    };
-    draw();
-    return;
-  }
+    h('h2', {}, `Practice ${isPool ? '8-ball' : 'chess'}`), h('div', { class: isPool ? 'pool-layout' : 'game-layout' }, stage, side));
+  if (isPool) return practicePool(stage, side);
   const moves = [];
   let game = newGame();
   const board = chessBoard(stage, move => {
@@ -95,11 +82,33 @@ function practice(kind) {
     if (next) { moves.push(move); game = next; draw(); }
   });
   const draw = () => {
-    board.render(game, { interactive: true });
+    board.render(game, { interactive: true, lastMove: moves.at(-1) });
     side.replaceChildren(h('p', { 'aria-live': 'polite' }, chessStatus(game, ['White', 'Black'])), moveList(game),
       h('div', { class: 'row' },
         h('button', { class: 'btn alt', onclick: () => { moves.pop(); game = replay(moves); draw(); } }, 'Undo'),
         h('button', { class: 'btn alt', onclick: () => { moves.length = 0; game = newGame(); draw(); } }, 'New game')));
+  };
+  draw();
+}
+
+async function practicePool(stage, side) {
+  const names = ['Player 1', 'Player 2'];
+  let frame = newFrame(), shooting = false;
+  const table = await attempt(() => poolTable(stage, async shot => {
+    shooting = true;
+    table.render(frame, false);
+    frame = await table.animate(frame, shot);
+    shooting = false;
+    draw();
+  }));
+  if (!table) return;
+  const draw = () => {
+    table.render(frame, true);
+    side.replaceChildren(playerCards(frame, names), h('p', { 'aria-live': 'polite' }, fillNames(frame.note, names)),
+      h('button', { class: 'btn alt', onclick: () => {
+        if (shooting) return toast('Wait for the balls to stop');
+        frame = newFrame(); draw();
+      } }, 'New rack'));
   };
   draw();
 }
@@ -112,43 +121,59 @@ function chessStatus(game, names) {
 
 // ---------- Online match ----------
 function matchPage(matchId) {
-  const stage = h('div'), side = h('aside', { class: 'card' }), title = h('h2');
-  app.replaceChildren(h('p', {}, h('a', { href: '/play.html' }, '← Lobby')), title, h('div', { class: 'game-layout' }, stage, side));
+  const stage = h('div'), side = h('aside', { class: 'card' }), title = h('h2'), layoutBox = h('div', {}, stage, side);
+  app.replaceChildren(h('p', {}, h('a', { href: '/play.html' }, '← Lobby')), title, layoutBox);
   let m = null, component = null, busy = false, sending = false, clock = null, offset = 0;
 
   // One action at a time, so a double click cannot send a second move.
   const act = (action, body = {}) => attempt(async () => {
     if (sending) return;
     sending = busy = true;
-    try { await show(await api(`matches/${matchId}/${action}`, body)); }
+    try { await show(await api(`matches/${matchId}/${action}`, body)); return true; }
     finally { sending = busy = false; }
   });
 
-  async function show(next) {
+  // Updates are drawn strictly one after another, so a new one never interrupts a stroke still rolling.
+  let queue = Promise.resolve();
+  const show = next => queue = queue.catch(() => {}).then(() => next.version < m?.version ? null : draw(next));
+
+  async function draw(next) {
     const before = m;
     m = next;
     offset = m.now - Date.now();
-    title.textContent = `${m.game === 'chess' ? 'Chess' : 'Snooker'} · ${m.stake ? `${m.stake} coins each` : 'friendly'}`;
+    title.textContent = `${GAME[m.game]} · ${m.stake ? `${m.stake} coins each` : 'friendly'}`;
+    setTheme(m.game);
+    layoutBox.className = m.game === 'pool' ? 'pool-layout' : 'game-layout';
     const names = m.players.map(p => p.name), active = m.status === 'active';
     let status = '', extra = null;
     if (m.status === 'open') {
-      status = m.mine ? 'Waiting for an opponent. Share this page’s link.' : 'Open challenge.';
+      status = m.mine ? 'Waiting for an opponent. Send them your invite link.' : 'Open challenge.';
       stage.replaceChildren();
       component = null;
     } else if (m.status === 'cancelled') status = 'This challenge was cancelled.';
+    else if (m.game === 'snooker') status = 'Snooker has been replaced by 8-ball.';
     else if (m.game === 'chess') {
       component ||= chessBoard(stage, move => act('move', { ...move, version: m.version }));
       const game = replay(m.moves);
-      component.render(game, { interactive: active && game.pos.turn === (m.side === 0 ? 'w' : 'b') && m.side >= 0, flip: m.side === 1 });
+      component.render(game, { interactive: active && m.side >= 0 && game.pos.turn === (m.side === 0 ? 'w' : 'b'),
+        side: m.side, lastMove: m.moves.at(-1) });
       status = active ? chessStatus(game, names) : '';
       extra = moveList(game);
     } else {
-      component ||= snookerTable(stage, shot => act('move', { ...shot, version: m.version }));
-      // Replay the latest stroke once, then adopt the server's table.
-      if (before?.frame && m.shot && m.frame.shots === before.frame.shots + 1) await component.animate(m.previous, m.shot);
-      component.render(m.frame, active && m.frame.turn === m.side);
-      status = active ? `${names[m.frame.turn]} to play.${m.frame.last?.foul ? ' Last stroke was a foul.' : ''}` : '';
-      extra = scoreBoard(m.frame, names);
+      const canShoot = () => m.status === 'active' && m.frame.turn === m.side;
+      try {
+        component ||= await poolTable(stage, async shot => {
+          // A refused shot hands the table back; an accepted one is redrawn by the reply.
+          if (!await act('move', { ...shot, version: m.version })) component.render(m.frame, canShoot());
+        });
+      } catch (e) {
+        stage.replaceChildren(h('p', { class: 'card' }, `${e.message} Reload the page to try again.`));
+      }
+      // Replay the latest stroke once, then show the server's table.
+      if (component && before?.frame && m.shot && m.frame.shots === before.frame.shots + 1) await component.animate(m.previous, m.shot);
+      component?.render(m.frame, canShoot());
+      status = active ? fillNames(m.frame.note, names) : '';
+      extra = playerCards(m.frame, names);
     }
     if (m.result) {
       const { winner, reason, payout } = m.result;
@@ -160,7 +185,10 @@ function matchPage(matchId) {
     const buttons = h('div', { class: 'row' });
     const button = (label, fn, style = 'alt') => buttons.append(h('button', { class: `btn ${style}`, onclick: fn }, label));
     if (m.status === 'open') {
-      if (m.mine) button('Cancel challenge', () => act('cancel'), 'danger');
+      if (m.mine) {
+        button('Copy invite link', () => copyInvite(matchId), '');
+        button('Cancel challenge', () => act('cancel'), 'danger');
+      }
       else button('Join match', () => act('join'), '');
     }
     if (active && m.side >= 0) {

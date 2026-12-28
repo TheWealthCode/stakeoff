@@ -6,28 +6,39 @@ const me = await layout();
 const invite = new URLSearchParams(location.search).get('match');
 const after = invite ? `/play.html?match=${encodeURIComponent(invite)}` : '/play.html';
 const field = (label, name, type = 'text', extra = {}) => h('label', {}, label, h('input', { name, type, required: true, ...extra }));
-const form = (title, fields, button, submit) => {
-  const node = h('form', { class: 'card' }, h('h3', {}, title), ...fields, h('button', { class: 'btn' }, button));
+const form = (title, fields, button, submit, card = false) => {
+  const node = h('form', { class: card ? 'card' : '', 'aria-label': title }, card ? h('h3', {}, title) : '', ...fields, h('button', { class: 'btn' }, button));
   onSubmit(node, submit);
   return node;
 };
 
 if (!me.user) {
-  app.replaceChildren(h('h1', {}, 'Account'),
+  const views = {
+    signin: form('Sign in', [field('Email', 'email', 'email', { autocomplete: 'email' }),
+      field('Password', 'password', 'password', { autocomplete: 'current-password' })], 'Sign in',
+    async f => { await api('auth/login', f); location.href = after; }),
+    register: form('Create account', [field('Player name', 'name', 'text', { minlength: 3, maxlength: 20 }),
+      field('Email', 'email', 'email', { autocomplete: 'email' }),
+      field('Password (8+ characters)', 'password', 'password', { minlength: 8, autocomplete: 'new-password' }),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'adult', required: true }), 'I am 18 or older')], 'Create account',
+    async f => { await api('auth/register', { ...f, adult: f.adult === 'on' }); location.href = after; }),
+    reset: form('Reset password', [h('p', { class: 'muted' }, 'Ask an administrator for a reset code, then enter it here.'),
+      field('Email', 'email', 'email'), field('Reset code', 'code'),
+      field('New password', 'password', 'password', { minlength: 8, autocomplete: 'new-password' })], 'Reset password',
+    async f => { await api('auth/reset', f); toast('Password changed. You can sign in now.'); show('signin'); }),
+  };
+  const tab = (view, label) => h('button', { type: 'button', 'data-view': view, onclick: () => show(view) }, label);
+  const tabs = h('div', { class: 'auth-tabs' }, tab('signin', 'Sign in'), tab('register', 'Create account'));
+  const forgot = h('button', { type: 'button', class: 'linklike', onclick: () => show('reset') }, 'Forgot password?');
+  function show(view) {
+    for (const [name, node] of Object.entries(views)) node.hidden = name !== view;
+    for (const button of tabs.children) button.setAttribute('aria-pressed', String(button.dataset.view === view));
+    forgot.hidden = view !== 'signin';
+  }
+  app.replaceChildren(h('div', { class: 'card auth' }, h('h1', {}, 'Account'),
     me.offline ? h('p', {}, 'The server cannot be reached right now.') : '',
-    h('div', { class: 'grid' },
-      form('Sign in', [field('Email', 'email', 'email', { autocomplete: 'email' }),
-        field('Password', 'password', 'password', { autocomplete: 'current-password' })], 'Sign in',
-      async f => { await api('auth/login', f); location.href = after; }),
-      form('Create account', [field('Player name', 'name', 'text', { minlength: 3, maxlength: 20 }),
-        field('Email', 'email', 'email', { autocomplete: 'email' }),
-        field('Password (8+ characters)', 'password', 'password', { minlength: 8, autocomplete: 'new-password' }),
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'adult', required: true }), 'I am 18 or older')], 'Create account',
-      async f => { await api('auth/register', { ...f, adult: f.adult === 'on' }); location.href = after; }),
-      form('Forgot password', [h('p', { class: 'muted' }, 'Ask an administrator for a reset code, then enter it here.'),
-        field('Email', 'email', 'email'), field('Reset code', 'code'),
-        field('New password', 'password', 'password', { minlength: 8, autocomplete: 'new-password' })], 'Reset password',
-      async f => { await api('auth/reset', f); toast('Password changed. You can sign in now.'); })));
+    tabs, ...Object.values(views), forgot));
+  show(invite ? 'register' : 'signin');
 } else {
   const { user } = me;
   const rows = (items, map, empty) => items.length
@@ -42,5 +53,5 @@ if (!me.user) {
       h('td', {}, when(e.at)), h('td', {}, e.reason), h('td', {}, `${e.amount > 0 ? '+' : ''}${e.amount}`)), 'Nothing yet.')),
     form('Change password', [field('Current password', 'current', 'password'),
       field('New password', 'next', 'password', { minlength: 8, autocomplete: 'new-password' })], 'Change password',
-    async f => { await api('auth/password', f); toast('Password changed'); }));
+    async f => { await api('auth/password', f); toast('Password changed'); }, true));
 }
