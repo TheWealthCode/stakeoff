@@ -22,7 +22,7 @@ export async function listDisputes() {
   const disputes = (await pipe(ids.map(i => ['GET', `dispute:${i}`]))).map(parse);
   const matches = await loadMany(disputes.map(d => d.matchId));
   return { disputes: disputes.map((d, i) => ({ ...d, match: { ...summary(matches[i]), moves: matches[i].moves?.length,
-    scores: matches[i].frame?.scores, payout: matches[i].result?.payout } })) };
+    shots: matches[i].frame?.shots, payout: matches[i].result?.payout } })) };
 }
 
 // Reversal: take back whatever was paid and return both stakes.

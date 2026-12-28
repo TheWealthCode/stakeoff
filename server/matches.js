@@ -4,7 +4,7 @@ import { fail, id, parse, str, int } from './util.js';
 import { getSettings, ledgerOp, notifyOp } from './store.js';
 import { balance } from './auth.js';
 import { replay, playMove, gameStatus } from '../public/js/shared/chess.js';
-import { newFrame, takeShot } from '../public/js/shared/snooker.js';
+import { newFrame, takeShot, shotError } from '../public/js/shared/pool.js';
 
 const MAX_LIVE = 5;
 
@@ -36,7 +36,7 @@ const liveGuard = userId => ['scard_lt', `live:${userId}`, MAX_LIVE];
 export async function createMatch(body, ctx) {
   const settings = await getSettings();
   const game = body.game;
-  if (game !== 'chess' && game !== 'snooker') fail(400, 'Choose chess or snooker');
+  if (game !== 'chess' && game !== 'pool') fail(400, 'Choose chess or 8-ball');
   const stake = body.stake === 0 ? 0 : int(body.stake, 'Stake', settings.minStake, settings.maxStake);
   if (stake && !settings.stakingEnabled) fail(403, 'Staked matches are switched off right now');
   const m = { id: id(), game, stake, fee: settings.feePercent, turnMinutes: settings.turnMinutes, status: 'open',
@@ -54,7 +54,8 @@ export async function createMatch(body, ctx) {
 }
 
 export async function joinMatch(matchId, ctx) {
-  const { raw, m } = await load(matchId);
+  const loaded = await load(matchId);
+  const { raw, m } = await retire(loaded.raw, loaded.m);
   if (m.status !== 'open') fail(409, 'This match is no longer open');
   if (m.creator === ctx.user.id) fail(409, 'You cannot join your own match');
   if (m.stake && !(await getSettings()).stakingEnabled) fail(403, 'Staked matches are switched off right now');
@@ -114,8 +115,24 @@ export function onTime(pos, winner) {
   return mine.length > 1 ? winner : null;
 }
 
+// Snooker was replaced by 8-ball: close any unfinished snooker match and return the stakes.
+const obsolete = m => m.game === 'snooker' && (m.status === 'open' || m.status === 'active');
+async function retire(raw, m) {
+  if (!obsolete(m)) return { raw, m };
+  m.status = 'cancelled';
+  delete m.deadline;
+  const ops = [['ZREM', 'matches:open', m.id]];
+  for (const p of m.players) {
+    ops.push(['SREM', `live:${p.id}`, m.id]);
+    if (m.stake) ops.push(['INCRBY', `bal:${p.id}`, m.stake], ledgerOp(p.id, m.stake, 'Stake returned (snooker retired)', m.id));
+  }
+  try { await save(raw, m, ops); } catch (e) { if (e.status !== 409) throw e; }
+  return load(m.id);
+}
+
 // A player who lets the clock run out loses. Applied lazily whenever the match is read or acted on.
 async function expire(raw, m) {
+  if (obsolete(m)) return retire(raw, m);
   if (m.status !== 'active' || Date.now() <= m.deadline) return { raw, m };
   let winner = 1 - turnSide(m);
   if (m.game === 'chess') winner = onTime(replay(m.moves).pos, winner);
@@ -150,9 +167,13 @@ export async function makeMove(matchId, body, ctx) {
     const status = gameStatus(next);
     if (status.over) ops = settlement(m, status.winner === null ? null : status.winner === 'w' ? 0 : 1, status.reason);
   } else {
-    const shot = { angle: body.angle, power: body.power };
+    // Only the listed fields are kept; the result is always computed here.
+    const shot = { aim: body.aim, power: body.power };
+    if (body.cue) shot.cue = { x: body.cue.x, z: body.cue.z };
+    if (body.called !== undefined && body.called !== null) shot.called = body.called;
+    const problem = shotError(m.frame, shot);
+    if (problem) fail(400, problem);
     const frame = takeShot(m.frame, shot);
-    if (!frame) fail(400, 'Invalid shot');
     m.previous = m.frame; m.shot = shot; m.frame = frame;
     if (frame.over) ops = settlement(m, frame.winner, 'frame complete');
   }
@@ -202,7 +223,8 @@ const summary = m => ({ id: m.id, game: m.game, stake: m.stake, status: m.status
   players: m.players.map(p => p.name), winner: m.result?.winner ?? null, reason: m.result?.reason });
 
 export async function openMatches() {
-  return { matches: (await loadMany(await run('ZREVRANGE', 'matches:open', 0, 49))).map(summary) };
+  const open = await loadMany(await run('ZREVRANGE', 'matches:open', 0, 49));
+  return { matches: open.filter(m => !obsolete(m)).map(summary) };
 }
 
 export async function myMatches(ctx) {
@@ -211,7 +233,7 @@ export async function myMatches(ctx) {
   const matches = await loadMany([...new Set([...live, ...recent])]);
   for (let i = 0; i < matches.length; i++) {
     const m = matches[i];
-    if (m.status === 'active' && Date.now() > m.deadline) matches[i] = (await expire(JSON.stringify(m), m)).m;
+    if (obsolete(m) || (m.status === 'active' && Date.now() > m.deadline)) matches[i] = (await expire(JSON.stringify(m), m)).m;
   }
   return { matches: matches.map(summary), balance: await balance(ctx.user.id) };
 }
