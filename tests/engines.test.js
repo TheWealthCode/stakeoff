@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fromFEN, perft, START_FEN, newGame, playMove, gameStatus, replay } from '../public/js/shared/chess.js';
-import { newFrame, takeShot, MAX_SHOTS, TABLE } from '../public/js/shared/snooker.js';
+import { newFrame, takeShot, shotError, isFree, MAX_SHOTS } from '../public/js/shared/pool.js';
 
 test('chess move generation matches published perft counts', () => {
   assert.equal(perft(fromFEN(START_FEN), 4), 197281);
@@ -21,18 +21,42 @@ test('checkmate, illegal moves, repetition', () => {
   assert.equal(gameStatus(rep).reason, 'threefold repetition');
 });
 
-test('snooker shots are deterministic and stay on the table', () => {
-  const a = takeShot(newFrame(), { angle: 0, power: 100 });
-  assert.deepEqual(a, takeShot(newFrame(), { angle: 0, power: 100 }));
-  assert.equal(a.turn, 1);
-  for (const b of a.balls.filter(b => b.alive)) {
-    assert.ok(b.x > TABLE.x && b.x < TABLE.x + TABLE.w && b.y > TABLE.y && b.y < TABLE.y + TABLE.h);
-  }
-  assert.equal(takeShot(newFrame(), { angle: NaN, power: 50 }), null);
+test('8-ball shots are deterministic and validated', () => {
+  const a = takeShot(newFrame(), { aim: 0, power: 1 });
+  assert.deepEqual(a, takeShot(newFrame(), { aim: 0, power: 1 }));
+  assert.equal(takeShot(newFrame(), { aim: NaN, power: 0.5 }), null);
+  assert.equal(takeShot(newFrame(), { aim: 0, power: 2 }), null);
+  assert.match(shotError(newFrame(), { aim: 0, power: 0.5, cue: { x: 20, z: 0 } }), /cannot go there/);
+  assert.equal(shotError(newFrame(), { aim: 0, power: 0.5, cue: { x: -70, z: 20 } }), null);
 });
 
-test('a frame always ends', () => {
-  let s = newFrame(), i = 0;
-  while (!s.over) s = takeShot(s, { angle: (i++ * 2.4) % 6.28, power: 70 });
-  assert.ok(s.shots <= MAX_SHOTS);
+const table = spots => ({ ...newFrame(), isBreak: false, hand: false, kitchen: false,
+  balls: Array.from({ length: 16 }, (_, n) => (spots[n] ? { x: spots[n][0], z: spots[n][1], in: true } : { x: 0, z: 0, in: false })) });
+
+test('the 8-ball wins only in the called pocket', () => {
+  // White, 8 and the top-right pocket in a straight line; only the opponent's balls are left.
+  const state = { ...table({ 0: [61, -31], 8: [81, -41], 12: [0, 20] }), group: ['solids', 'stripes'] };
+  const aim = Math.atan2(-10, 20);
+  assert.match(shotError(state, { aim, power: 0.3 }), /Call a pocket/);
+  const right = takeShot(state, { aim, power: 0.3, called: 2 });
+  assert.equal(right.winner, 0, right.note);
+  assert.equal(takeShot(state, { aim, power: 0.3, called: 3 }).winner, 1);
+});
+
+test('random frames keep balls apart, on the table, and always finish', () => {
+  let seed = 7;
+  const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  for (let f = 0; f < 40; f++) {
+    let s = newFrame();
+    while (!s.over) {
+      const shot = { aim: random() * 6.28 - 3.14, power: 0.03 + random() * 0.97, called: Math.floor(random() * 6) };
+      s = takeShot(s, shot);
+      assert.ok(s.shots <= MAX_SHOTS);
+      s.balls.forEach((b, n) => {
+        if (!b.in) return;
+        assert.ok(Math.abs(b.x) <= 102.01 && Math.abs(b.z) <= 52.01, `ball ${n} at ${b.x},${b.z}`);
+        if (s.hand && n === 0) assert.ok(isFree(s.balls, b.x, b.z, 0), 'white ball overlaps after a foul');
+      });
+    }
+  }
 });

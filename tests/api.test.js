@@ -166,14 +166,27 @@ test('running out of time loses the match', async () => {
   assert.equal(seen.result.reason, 'time ran out');
 });
 
-test('snooker shots are simulated on the server', async () => {
-  const g = await duel(alice, bob, 'snooker', 0);
-  const r = await g.first(`matches/${g.id}/move`, { angle: 0, power: 90, version: g.match.version, scores: [999, 0] });
-  assert.equal(r.shot.power, 90);
-  assert.equal(r.frame.turn, 1);
-  assert.ok(r.frame.scores[0] < 100);
-  assert.equal((await g.first(`matches/${g.id}/move`, { angle: 0, power: 90, version: r.version })).http, 409);
+test('8-ball shots are simulated on the server', async () => {
+  const g = await duel(alice, bob, 'pool', 0);
+  const r = await g.first(`matches/${g.id}/move`, { aim: 0, power: 0.9, version: g.match.version, winner: 0, frame: { over: true } });
+  assert.equal(r.http, 200, r.error);
+  assert.equal(r.shot.power, 0.9);
+  assert.equal(r.frame.shots, 1);
+  assert.equal(r.frame.over, false);
+  const other = r.frame.turn === 0 ? g.second : g.first;
+  assert.equal((await other(`matches/${g.id}/move`, { aim: 0, power: 0.9, version: r.version })).http, 409);
   assert.deepEqual(await g.first(`matches/${g.id}?ver=${r.version}&deadline=${r.deadline}`), { http: 200, unchanged: true });
+});
+
+test('unfinished snooker matches are closed and refunded', async () => {
+  const before = [await coins(alice), await coins(bob)];
+  const g = await duel(alice, bob, 'pool', 40);
+  const m = JSON.parse(await client.cmd('GET', `match:${g.id}`));
+  m.game = 'snooker';
+  await client.cmd('SET', `match:${g.id}`, JSON.stringify(m));
+  assert.equal((await alice(`matches/${g.id}`)).status, 'cancelled');
+  await bob(`matches/${g.id}`);
+  assert.deepEqual([await coins(alice), await coins(bob)], before);
 });
 
 test('admin controls: settings, suspension, password reset, audit', async () => {

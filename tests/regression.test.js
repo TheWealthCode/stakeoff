@@ -161,13 +161,13 @@ test('coins are conserved through hundreds of random concurrent actions', async 
     await Promise.all(Array.from({ length: 10 }, async () => {
       const who = pick(people), id = pick(ids), action = pick(['new', 'join', 'join', 'cancel', 'resign', 'resign', 'draw', 'dispute', 'move']);
       if (action === 'new' || !id) {
-        const r = await who('matches', { game: pick(['chess', 'snooker']), stake: pick([0, 10, 99, 333]) });
+        const r = await who('matches', { game: pick(['chess', 'pool']), stake: pick([0, 10, 99, 333]) });
         if (r.http === 200) ids.push(r.id);
         assert.ok([200, 409, 429].includes(r.http), `${r.http} ${r.error}`);
         return;
       }
       const body = action === 'dispute' ? { reason: 'random dispute text' }
-        : action === 'move' ? { from: 'e2', to: 'e4', angle: Math.random() * 6 - 3, power: 80, version: (await who(`matches/${id}`)).version } : {};
+        : action === 'move' ? { from: 'e2', to: 'e4', aim: Math.random() * 6 - 3, power: 0.8, called: 0, version: (await who(`matches/${id}`)).version } : {};
       const r = await who(`matches/${id}/${action}`, body);
       assert.ok(r.http < 500, `${action}: ${r.http} ${r.error}`);
     }));
