@@ -165,7 +165,7 @@ function san(pos, m, legal, next) {
 
 export function newGame() {
   const pos = fromFEN(START_FEN);
-  return { pos, seen: { [positionKey(pos)]: 1 }, san: [] };
+  return { pos, seen: { [positionKey(pos)]: 1 }, san: [], captured: [] };
 }
 
 // Returns a new game, or null when the move is illegal.
@@ -176,7 +176,9 @@ export function playMove(game, { from, to, promotion }) {
     && (!x.promotion || x.promotion === (promotion || 'q')));
   if (!m) return null;
   const pos = apply(game.pos, m), key = positionKey(pos);
-  return { pos, seen: { ...game.seen, [key]: (game.seen[key] || 0) + 1 },
+  const taken = m.enPassant ? (game.pos.turn === 'w' ? 'p' : 'P') : game.pos.board[m.to];
+  return { pos, captured: taken ? [...game.captured, taken] : game.captured,
+    seen: { ...game.seen, [key]: (game.seen[key] || 0) + 1 },
     san: [...game.san, san(game.pos, m, legal, pos)] };
 }
 
