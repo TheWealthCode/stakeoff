@@ -33,8 +33,9 @@ export async function poolTable(container, onShot) {
   const stage = h('div', { class: 'stage', tabindex: 0,
     'aria-label': '8-ball table. Left and right arrows aim, up and down set power, Enter shoots, keys 1 to 6 call a pocket.' });
   const fill = h('div', { class: 'fill' });
+  const label = h('span', {}, 'Pull down to shoot');
   const bar = h('div', { class: 'powerbar', role: 'slider', tabindex: 0, 'aria-label': 'Power: drag down and release to shoot',
-    'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': 0 }, fill, h('span', {}, 'Pull down to shoot'));
+    'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': 0 }, fill, label);
   const sound = h('button', { type: 'button', class: 'btn alt', onclick: () => { toggleSound(); sound.textContent = soundOn() ? 'Sound on' : 'Sound off'; } },
     soundOn() ? 'Sound on' : 'Sound off');
   const help = h('p', { class: 'muted' });
@@ -108,7 +109,8 @@ export async function poolTable(container, onShot) {
   function showBalls(balls) {
     balls.forEach((b, n) => { meshes[n].visible = b.in; meshes[n].position.set(b.x, R, b.z); });
   }
-  const setPower = p => { power = p; fill.style.height = `${p * 100}%`; bar.setAttribute('aria-valuenow', Math.round(p * 100)); };
+  const setPower = p => { power = p; fill.style.height = `${p * 100}%`;
+    label.textContent = p ? `Power ${Math.round(p * 100)}%` : 'Pull down to shoot'; bar.setAttribute('aria-valuenow', Math.round(p * 100)); };
   function setHelp() {
     help.textContent = !ready() ? ''
       : onEight(state) && called === null ? 'Tap a pocket to call it for the 8-ball.'
@@ -161,11 +163,14 @@ export async function poolTable(container, onShot) {
   for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => { mode = null; });
 
   // ----- drag power bar -----
-  let startY = null;
+  let startY = null, range = 1;
   const release = () => { startY = null; setPower(0); };
-  bar.addEventListener('pointerdown', event => { if (!ready()) return; bar.setPointerCapture(event.pointerId); startY = event.clientY; });
+  bar.addEventListener('pointerdown', event => { if (!ready()) return; bar.setPointerCapture(event.pointerId); startY = event.clientY;
+    // Full power is a short pull, and always reachable before the finger leaves the screen.
+    range = Math.max(60, Math.min(220, bar.clientHeight * 0.6, innerHeight - startY - 16));
+  });
   bar.addEventListener('pointermove', event => {
-    if (startY !== null) setPower(Math.max(0, Math.min(1, (event.clientY - startY) / (bar.clientHeight * 0.8))));
+    if (startY !== null) setPower(Math.max(0, Math.min(1, (event.clientY - startY) / range)));
   });
   bar.addEventListener('pointerup', () => { if (startY !== null) shoot(); release(); });
   bar.addEventListener('pointercancel', release);
