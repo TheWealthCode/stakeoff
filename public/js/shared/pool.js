@@ -61,7 +61,7 @@ export function createShot(state, shot) {
   const speed = 20 + shot.power * 330;
   cue.vx = Math.round(Math.cos(shot.aim) * speed * 1000) / 1000;
   cue.vz = Math.round(Math.sin(shot.aim) * speed * 1000) / 1000;
-  const info = { first: null, potted: [], rail: false, railed: new Set(), eight: onEight(state), pocket: null };
+  const info = { first: null, potted: [], rail: false, eight: onEight(state), pocket: null };
   let ticks = 0;
 
   function substep(dt, events) {
@@ -75,7 +75,6 @@ export function createShot(state, shot) {
       b.x += b.vx * dt; b.z += b.vz * dt;
       const rail = speedIn => {
         if (info.first !== null) info.rail = true;
-        if (n) info.railed.add(n);
         events.push({ hit: speedIn });
       };
       if (Math.abs(b.z) > 50 - R && Math.abs(b.x) < 93 && Math.abs(b.x) > 5 && b.z * b.vz > 0) {
@@ -123,7 +122,7 @@ export function createShot(state, shot) {
   };
 }
 
-function settle(state, shot, moved, { first, potted, rail, railed, eight, pocket }) {
+function settle(state, shot, moved, { first, potted, rail, eight, pocket }) {
   const me = state.turn, them = 1 - me, shots = state.shots + 1, mine = state.group[me];
   const balls = moved.map(b => ({ x: round(b.x), z: round(b.z), in: b.in }));
   const next = { ...state, balls, group: state.group.slice(), shots, hand: false, kitchen: false, isBreak: false };
@@ -135,7 +134,7 @@ function settle(state, shot, moved, { first, potted, rail, railed, eight, pocket
     else if (!potted.length && !rail) foul = 'no ball reached a cushion';
   }
   if (state.isBreak) {
-    if (!potted.length && railed.size < 4) return { ...newFrame(them, `Illegal break. Re-racked for {${them}}.`), shots };
+    // Every break stands, however soft: the balls are never re-racked.
     if (potted.includes(8)) place(balls, 8, 50, 0);
   } else if (potted.includes(8)) {
     const win = eight && !foul && pocket === shot.called;
