@@ -2,9 +2,13 @@ import { randomInt } from 'node:crypto';
 import { run, pipe, commit } from './redis.js';
 import { fail, id, parse, str, int } from './util.js';
 import { getSettings, ledgerOp, notifyOp } from './store.js';
-import { balance } from './auth.js';
+import { balance, getUser } from './auth.js';
 import { replay, playMove, gameStatus } from '../public/js/shared/chess.js';
 import { newFrame, takeShot, shotError } from '../public/js/shared/pool.js';
+import * as connect4 from '../public/js/shared/connect4.js';
+import * as checkers from '../public/js/shared/checkers.js';
+
+export const GAMES = { chess: 'chess', pool: '8-ball', connect4: 'Connect 4', checkers: 'checkers' };
 
 const MAX_LIVE = 5;
 
@@ -25,9 +29,11 @@ async function save(raw, m, ops = [], guards = [], messages = []) {
 }
 
 const sideOf = (m, userId) => m.players.findIndex(p => p && p.id === userId);
-// Chess: players[0] is white. Snooker: players[0] breaks.
+// players[0] is white (chess, checkers), red (Connect 4) or breaks (8-ball).
 function turnSide(m) {
-  return m.game === 'chess' ? m.moves.length % 2 : m.frame.turn;
+  if (m.game === 'pool') return m.frame.turn;
+  if (m.game === 'checkers') return checkers.replay(m.moves).turn;
+  return m.moves.length % 2;
 }
 
 const TOO_MANY = `You already have ${MAX_LIVE} open or active matches`;
@@ -36,7 +42,8 @@ const liveGuard = userId => ['scard_lt', `live:${userId}`, MAX_LIVE];
 export async function createMatch(body, ctx) {
   const settings = await getSettings();
   const game = body.game;
-  if (game !== 'chess' && game !== 'pool') fail(400, 'Choose chess or 8-ball');
+  // A list such as ["chess"] would pass a plain key lookup, so insist on text.
+  if (typeof game !== 'string' || !Object.hasOwn(GAMES, game)) fail(400, 'Choose a game');
   const stake = body.stake === 0 ? 0 : int(body.stake, 'Stake', settings.minStake, settings.maxStake);
   if (stake && !settings.stakingEnabled) fail(403, 'Staked matches are switched off right now');
   const m = { id: id(), game, stake, fee: settings.feePercent, turnMinutes: settings.turnMinutes, status: 'open',
@@ -63,11 +70,11 @@ export async function joinMatch(matchId, ctx) {
   // Random colour / break.
   m.players = randomInt(2) ? [m.players[0], joiner] : [joiner, m.players[0]];
   m.status = 'active';
-  if (m.game === 'chess') m.moves = [];
-  else m.frame = newFrame();
+  if (m.game === 'pool') m.frame = newFrame();
+  else m.moves = [];
   m.deadline = Date.now() + m.turnMinutes * 60000;
   const ops = [['ZREM', 'matches:open', m.id], ['ZADD', `mine:${ctx.user.id}`, m.created, m.id],
-    ['SADD', `live:${ctx.user.id}`, m.id], notifyOp(m.creator, `${ctx.user.name} joined your ${m.game} match`, m.id)];
+    ['SADD', `live:${ctx.user.id}`, m.id], notifyOp(m.creator, `${ctx.user.name} joined your ${GAMES[m.game]} match`, m.id)];
   const guards = [liveGuard(ctx.user.id), ['hfield', `user:${m.creator}`, 'status', 'active']];
   const messages = [TOO_MANY, 'That player is not available. Choose another challenge.'];
   if (m.stake) {
@@ -90,22 +97,38 @@ export async function cancelMatch(matchId, ctx) {
 
 // Marks the match finished and returns the operations that pay it out, so both happen together.
 // winner is a side (0/1) or null for a draw.
-function settlement(m, winner, reason) {
+async function settlement(m, winner, reason) {
   const pot = m.stake * 2, fee = winner === null ? 0 : Math.floor(pot * m.fee / 100);
   m.status = 'finished';
   m.result = { winner, reason, payout: winner === null ? m.stake : pot - fee, fee, at: Date.now() };
   delete m.deadline; delete m.drawOffer;
+  // Only staked wins are ranked, so two accounts cannot climb for free by resigning friendlies.
+  m.result.ranked = m.stake > 0;
   const ops = [['ZADD', 'matches:finished', m.result.at, m.id]];
   m.players.forEach((p, side) => {
     const outcome = winner === null ? 'draws' : side === winner ? 'wins' : 'losses';
     const amount = winner === null ? m.stake : side === winner ? m.result.payout : 0;
     ops.push(['SREM', `live:${p.id}`, m.id], ['HINCRBY', `user:${p.id}`, outcome, 1],
-      notifyOp(p.id, `Your ${m.game} match ended: ${winner === null ? 'draw' : side === winner ? 'you won' : 'you lost'} (${reason})`, m.id));
+      notifyOp(p.id, `Your ${GAMES[m.game] || m.game} match ended: ${winner === null ? 'draw' : side === winner ? 'you won' : 'you lost'} (${reason})`, m.id));
     if (amount) ops.push(['INCRBY', `bal:${p.id}`, amount],
       ledgerOp(p.id, amount, winner === null ? 'Stake returned (draw)' : 'Match winnings', m.id));
-    if (outcome === 'wins') ops.push(['ZINCRBY', 'leaderboard', 1, p.id]);
+    if (outcome === 'wins' && m.result.ranked) ops.push(['ZINCRBY', 'leaderboard', 1, p.id]);
   });
-  if (fee) ops.push(['INCRBY', 'stats:fees', fee]);
+  if (fee) {
+    // The winner pays the fee. Half goes to whoever referred them, for 2 months after they joined.
+    let share = 0;
+    const payer = await getUser(m.players[winner].id);
+    if (payer?.ref && m.result.at < Number(payer.refUntil)) {
+      const referrer = await getUser(payer.ref);
+      if (referrer?.status === 'active') share = Math.floor(fee / 2);
+      if (share) {
+        m.result.referral = { to: referrer.id, from: payer.id, amount: share };
+        ops.push(['INCRBY', `bal:${referrer.id}`, share], ledgerOp(referrer.id, share, `Referral reward from ${payer.name}`, m.id),
+          ['HINCRBY', `refearn:${referrer.id}`, payer.id, share], ['INCRBY', 'stats:referrals', share]);
+      }
+    }
+    ops.push(['INCRBY', 'stats:fees', fee - share]);
+  }
   return ops;
 }
 
@@ -136,7 +159,7 @@ async function expire(raw, m) {
   if (m.status !== 'active' || Date.now() <= m.deadline) return { raw, m };
   let winner = 1 - turnSide(m);
   if (m.game === 'chess') winner = onTime(replay(m.moves).pos, winner);
-  const ops = settlement(m, winner, winner === null ? 'time ran out, but a lone king cannot win' : 'time ran out');
+  const ops = await settlement(m, winner, winner === null ? 'time ran out, but a lone king cannot win' : 'time ran out');
   try { await save(raw, m, ops); } catch (e) { if (e.status !== 409) throw e; }
   return load(m.id);
 }
@@ -165,7 +188,14 @@ export async function makeMove(matchId, body, ctx) {
     if (!next) fail(400, 'That move is not legal');
     m.moves.push(move);
     const status = gameStatus(next);
-    if (status.over) ops = settlement(m, status.winner === null ? null : status.winner === 'w' ? 0 : 1, status.reason);
+    if (status.over) ops = await settlement(m, status.winner === null ? null : status.winner === 'w' ? 0 : 1, status.reason);
+  } else if (m.game === 'connect4' || m.game === 'checkers') {
+    const engine = m.game === 'connect4' ? connect4 : checkers;
+    const move = m.game === 'connect4' ? body.column : { from: body.from, to: body.to };
+    const next = engine.playMove(engine.replay(m.moves), move);
+    if (!next) fail(400, 'That move is not legal');
+    m.moves.push(move);
+    if (next.over) ops = await settlement(m, next.winner, next.reason);
   } else {
     // Only the listed fields are kept; the result is always computed here.
     const shot = { aim: body.aim, power: body.power };
@@ -175,7 +205,7 @@ export async function makeMove(matchId, body, ctx) {
     if (problem) fail(400, problem);
     const frame = takeShot(m.frame, shot);
     m.previous = m.frame; m.shot = shot; m.frame = frame;
-    if (frame.over) ops = settlement(m, frame.winner, 'frame complete');
+    if (frame.over) ops = await settlement(m, frame.winner, 'frame complete');
   }
   if (m.status === 'active') {
     m.deadline = Date.now() + m.turnMinutes * 60000;
@@ -186,13 +216,13 @@ export async function makeMove(matchId, body, ctx) {
 
 export async function resignMatch(matchId, ctx) {
   const { raw, m, side } = await activeFor(matchId, ctx.user);
-  return view(await save(raw, m, settlement(m, 1 - side, 'resignation')), ctx.user);
+  return view(await save(raw, m, await settlement(m, 1 - side, 'resignation')), ctx.user);
 }
 
 export async function drawMatch(matchId, ctx) {
   const { raw, m, side } = await activeFor(matchId, ctx.user);
   if (m.drawOffer === side) fail(409, 'You have already offered a draw');
-  if (m.drawOffer === 1 - side) return view(await save(raw, m, settlement(m, null, 'agreement')), ctx.user);
+  if (m.drawOffer === 1 - side) return view(await save(raw, m, await settlement(m, null, 'agreement')), ctx.user);
   m.drawOffer = side;
   return view(await save(raw, m, [notifyOp(m.players[1 - side].id, `${ctx.user.name} offers a draw`, m.id)]), ctx.user);
 }
@@ -203,16 +233,19 @@ function view(m, user) {
   delete out.creator;
   out.mine = !!user && m.creator === user.id;
   out.players = m.players.map(p => ({ id: p.id, name: p.name }));
+  if (m.result) { const { referral, ...result } = m.result; out.result = result; }
   return out;
 }
 
 export async function getMatch(matchId, ctx, query) {
   // Cheap poll: nothing to send while the version and clock are unchanged.
-  if (query.ver && query.ver === await run('GET', `matchver:${matchId}`)
-    && Number(query.deadline || 0) > Date.now()) return { unchanged: true };
+  const [version, chatSeq] = await pipe([['GET', `matchver:${matchId}`], ['GET', `chatseq:${matchId}`]]);
+  if (query.ver && query.ver === version && Number(query.deadline || 0) > Date.now()) {
+    return { unchanged: true, chatSeq: Number(chatSeq || 0) };
+  }
   const state = await load(matchId);
   const { m } = await expire(state.raw, state.m);
-  return view(m, ctx.user);
+  return { ...view(m, ctx.user), chatSeq: Number(chatSeq || 0) };
 }
 
 async function loadMany(ids) {
@@ -238,4 +271,4 @@ export async function myMatches(ctx) {
   return { matches: matches.map(summary), balance: await balance(ctx.user.id) };
 }
 
-export { load, save, view, summary, loadMany };
+export { load, save, view, summary, loadMany, sideOf };

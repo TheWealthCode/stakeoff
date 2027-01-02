@@ -4,6 +4,7 @@ import { getSettings } from './store.js';
 import * as auth from './auth.js';
 import * as matches from './matches.js';
 import * as staff from './staff.js';
+import * as chat from './chat.js';
 
 // [method, pattern, required role (null = public), handler]
 const routes = [
@@ -16,6 +17,7 @@ const routes = [
   ['POST', 'auth/logout', null, ({ ctx }) => auth.logout(ctx)],
   ['POST', 'auth/reset', null, ({ body, ctx }) => auth.resetPassword(body, ctx)],
   ['POST', 'auth/password', 'player', ({ body, ctx }) => auth.changePassword(body, ctx)],
+  ['GET', 'referrals', 'player', ({ ctx }) => auth.referrals(ctx)],
   ['POST', 'setup', 'player', ({ body, ctx }) => auth.claimAdmin(body, ctx)],
   ['GET', 'matches/open', 'player', () => matches.openMatches()],
   ['GET', 'matches/mine', 'player', ({ ctx }) => matches.myMatches(ctx)],
@@ -27,9 +29,12 @@ const routes = [
   ['POST', 'matches/:id/resign', 'player', ({ params, ctx }) => matches.resignMatch(params.id, ctx)],
   ['POST', 'matches/:id/draw', 'player', ({ params, ctx }) => matches.drawMatch(params.id, ctx)],
   ['POST', 'matches/:id/dispute', 'player', ({ params, body, ctx }) => staff.openDispute(params.id, body, ctx)],
+  ['GET', 'matches/:id/chat', 'player', ({ params, ctx }) => chat.readChat(params.id, ctx)],
+  ['POST', 'matches/:id/chat', 'player', ({ params, body, ctx }) => chat.sendChat(params.id, body, ctx)],
   ['GET', 'staff/disputes', 'moderator', () => staff.listDisputes()],
   ['POST', 'staff/disputes/:id', 'moderator', ({ params, body, ctx }) => staff.decideDispute(params.id, body, ctx)],
   ['GET', 'admin/stats', 'admin', () => staff.stats()],
+  ['GET', 'admin/matches', 'admin', ({ query }) => staff.listMatches(query)],
   ['GET', 'admin/users', 'admin', ({ query }) => staff.listUsers(query)],
   ['POST', 'admin/users/:id', 'admin', ({ params, body, ctx }) => staff.updateUser(params.id, body, ctx)],
   ['POST', 'admin/matches/:id/cancel', 'admin', ({ params, ctx }) => staff.adminCancel(params.id, ctx)],

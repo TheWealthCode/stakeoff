@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { run, pipe, commit } from './redis.js';
 import { fail, id, sha256, hash, str } from './util.js';
-import { getSettings, ledgerOp, list, audit } from './store.js';
+import { getSettings, ledgerOp, notifyOp, list, audit } from './store.js';
 
 const scrypt = promisify(crypto.scrypt);
 const SESSION_DAYS = 14;
@@ -57,15 +57,27 @@ export async function currentUser(token) {
 
 export async function register(body, ctx) {
   await rateLimit(`register:${ctx.ip}`, 30, 3600);
+  // Slows down the farming of welcome coins with throwaway accounts.
+  await rateLimit(`register-day:${ctx.ip}`, 60, 86400);
   const mail = email(body.email);
   const name = str(body.name, 'Player name', 3, 20);
   if (!/^[A-Za-z0-9_ -]+$/.test(name)) fail(400, 'Player name can use letters, numbers, spaces, _ and -');
   if (body.adult !== true) fail(400, 'You must confirm that you are 18 or older');
   const pass = await hashPassword(password(body.password));
   const userId = id(), settings = await getSettings(), now = Date.now();
+  // A referral link names the person who invited them. A bad or old code is simply ignored.
+  const code = typeof body.ref === 'string' && /^[A-Za-z0-9_-]{8,20}$/.test(body.ref) ? body.ref : null;
+  const referrer = code ? await getUser(code) : null;
+  const referral = referrer?.status === 'active' ? referrer : null;
+  const until = new Date(now);
+  until.setUTCMonth(until.getUTCMonth() + 2);
+  // 31 December plus two months is the end of February, not early March.
+  if (until.getUTCDate() !== new Date(now).getUTCDate()) until.setUTCDate(0);
+  const referralOps = referral ? [['HSET', `user:${userId}`, 'ref', referral.id, 'refUntil', until.getTime()],
+    ['ZADD', `referrals:${referral.id}`, now, userId], notifyOp(referral.id, `${name} joined with your referral link`)] : [];
   const failed = await commit(
     [['eq', `email:${mail}`, ''], ['eq', `name:${name.toLowerCase()}`, '']],
-    [['SET', `email:${mail}`, userId], ['SET', `name:${name.toLowerCase()}`, userId],
+    [...referralOps, ['SET', `email:${mail}`, userId], ['SET', `name:${name.toLowerCase()}`, userId],
       ['HSET', `user:${userId}`, 'id', userId, 'email', mail, 'name', name, 'pass', pass, 'role', 'player',
         'status', 'active', 'sv', 1, 'created', now, 'wins', 0, 'losses', 0, 'draws', 0],
       ['SET', `bal:${userId}`, settings.signupBonus], ledgerOp(userId, settings.signupBonus, 'Welcome coins'),
@@ -142,6 +154,8 @@ export async function claimAdmin(body, ctx) {
 
 export async function me(ctx) {
   if (!ctx.user) return { user: null };
+  // Keep histories from growing without limit.
+  await pipe([['LTRIM', `ledger:${ctx.user.id}`, 0, 499], ['LTRIM', `notes:${ctx.user.id}`, 0, 99]]);
   const [coins, ledger, notes] = await Promise.all([
     balance(ctx.user.id), list(`ledger:${ctx.user.id}`), list(`notes:${ctx.user.id}`, 10)]);
   return { user: { ...publicUser(ctx.user), email: ctx.user.email }, balance: coins, ledger, notifications: notes };
@@ -149,6 +163,15 @@ export async function me(ctx) {
 
 export async function leaderboard() {
   const ids = await run('ZREVRANGE', 'leaderboard', 0, 19);
-  const rows = await pipe(ids.map(i => ['HGETALL', `user:${i}`]));
-  return { players: rows.map(hash).filter(u => u && u.status === 'active' && Number(u.wins) > 0).map(publicUser) };
+  const [rows, scores] = await Promise.all([pipe(ids.map(i => ['HGETALL', `user:${i}`])), pipe(ids.map(i => ['ZSCORE', 'leaderboard', i]))]);
+  return { players: rows.map(hash).map((u, i) => u && u.status === 'active' && Number(scores[i]) > 0
+    ? { ...publicUser(u), ranked: Number(scores[i]) } : null).filter(Boolean) };
+}
+
+export async function referrals(ctx) {
+  const [ids, earned] = await pipe([['ZREVRANGE', `referrals:${ctx.user.id}`, 0, 99], ['HGETALL', `refearn:${ctx.user.id}`]]);
+  const rows = (await pipe(ids.map(i => ['HGETALL', `user:${i}`]))).map(hash).filter(Boolean);
+  const by = hash(earned) || {};
+  return { code: ctx.user.id, total: Object.values(by).reduce((sum, v) => sum + Number(v), 0),
+    people: rows.map(u => ({ name: u.name, joined: Number(u.created), until: Number(u.refUntil), earned: Number(by[u.id] || 0) })) };
 }

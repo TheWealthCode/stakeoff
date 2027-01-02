@@ -4,6 +4,7 @@ import { fail, id, parse, str, int, hash } from './util.js';
 import { getSettings, DEFAULT_SETTINGS, ledgerOp, notifyOp, auditOp, audit, list } from './store.js';
 import { getUser, balance, publicUser, createResetCode } from './auth.js';
 import { load, save, view, summary, loadMany, cancelMatch } from './matches.js';
+import { chatLines } from './chat.js';
 
 export async function openDispute(matchId, body, ctx) {
   const { raw, m } = await load(matchId);
@@ -21,7 +22,8 @@ export async function listDisputes() {
   const ids = await run('ZREVRANGE', 'disputes', 0, 49);
   const disputes = (await pipe(ids.map(i => ['GET', `dispute:${i}`]))).map(parse);
   const matches = await loadMany(disputes.map(d => d.matchId));
-  return { disputes: disputes.map((d, i) => ({ ...d, match: { ...summary(matches[i]), moves: matches[i].moves?.length,
+  const chats = await Promise.all(disputes.map(d => chatLines(d.matchId)));
+  return { disputes: disputes.map((d, i) => ({ ...d, chat: chats[i], match: { ...summary(matches[i]), moves: matches[i].moves?.length,
     shots: matches[i].frame?.shots, payout: matches[i].result?.payout } })) };
 }
 
@@ -35,9 +37,14 @@ function voidOps(m, why) {
     if (delta) ops.push(['INCRBY', `bal:${p.id}`, delta], ledgerOp(p.id, delta, 'Match voided', m.id));
     const outcome = winner === null ? 'draws' : side === winner ? 'wins' : 'losses';
     ops.push(['HINCRBY', `user:${p.id}`, outcome, -1], notifyOp(p.id, `Match voided: ${why}`, m.id));
-    if (outcome === 'wins') ops.push(['ZINCRBY', 'leaderboard', -1, p.id]);
+    if (outcome === 'wins' && m.result.ranked !== false) ops.push(['ZINCRBY', 'leaderboard', -1, p.id]);
   });
-  if (fee) ops.push(['DECRBY', 'stats:fees', fee]);
+  const referral = m.result.referral;
+  if (referral) {
+    ops.push(['DECRBY', `bal:${referral.to}`, referral.amount], ledgerOp(referral.to, -referral.amount, 'Referral reward reversed (match voided)', m.id),
+      ['HINCRBY', `refearn:${referral.to}`, referral.from, -referral.amount], ['DECRBY', 'stats:referrals', referral.amount]);
+  }
+  if (fee) ops.push(['DECRBY', 'stats:fees', fee - (referral?.amount || 0)]);
   m.status = 'void';
   return ops;
 }
@@ -51,6 +58,7 @@ export async function decideDispute(disputeId, body, ctx) {
   const note = str(body.note, 'Note', 3, 500);
   const { raw: matchRaw, m } = await load(d.matchId);
   if (m.players.some(p => p.id === ctx.user.id)) fail(403, 'You cannot judge your own match');
+  if (m.result.referral?.to === ctx.user.id) fail(403, 'You earned a referral reward from this match, so another moderator must decide it');
   Object.assign(d, { status: body.decision === 'void' ? 'voided' : 'upheld', note, decidedBy: ctx.user.name, decided: Date.now() });
   const ops = body.decision === 'void' && m.status === 'finished' ? voidOps(m, note)
     : m.players.map(p => notifyOp(p.id, `Dispute closed, result stands: ${note}`, m.id));
@@ -60,10 +68,21 @@ export async function decideDispute(disputeId, body, ctx) {
 }
 
 export async function stats() {
-  const [users, matches, open, disputes, fees] = await pipe([['ZCARD', 'users'], ['ZCARD', 'matches:all'],
-    ['ZCARD', 'matches:open'], ['ZCARD', 'disputes'], ['GET', 'stats:fees']]);
-  const recent = await loadMany(await run('ZREVRANGE', 'matches:all', 0, 19));
-  return { users, matches, open, disputes, fees: Number(fees || 0), recent: recent.map(summary) };
+  const [users, matches, open, disputes, fees, referrals] = await pipe([['ZCARD', 'users'], ['ZCARD', 'matches:all'],
+    ['ZCARD', 'matches:open'], ['ZCARD', 'disputes'], ['GET', 'stats:fees'], ['GET', 'stats:referrals']]);
+  return { users, matches, open, disputes, fees: Number(fees || 0), referrals: Number(referrals || 0) };
+}
+
+// Filters the newest 1000 matches; shows the first 100 that fit.
+export async function listMatches(query) {
+  const player = (query.player || '').trim().toLowerCase().slice(0, 40);
+  const number = v => (v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+  const min = number(query.min), max = number(query.max);
+  const all = await loadMany(await run('ZREVRANGE', 'matches:all', 0, 999));
+  const found = all.filter(m => (!query.game || m.game === query.game) && (!query.status || m.status === query.status)
+    && (!player || m.players.some(p => p.name.toLowerCase().includes(player)))
+    && (min === null || m.stake >= min) && (max === null || m.stake <= max));
+  return { total: found.length, searched: all.length, matches: found.slice(0, 100).map(summary) };
 }
 
 export async function listUsers(query) {
