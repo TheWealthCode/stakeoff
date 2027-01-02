@@ -86,7 +86,7 @@ async function play(id, first, second, moves) {
 let alice, bob, admin;
 
 test('registration, validation, sessions', async () => {
-  alice = await player('alice'); bob = await player('bob'); admin = await player('boss');
+  alice = await player('alice'); bob = await player('bob'); admin = await player('patron');
   assert.equal(await coins(alice), 1000);
   const anon = agent();
   assert.equal((await anon('auth/register', { name: 'Alice', email: 'z@example.com', password: 'password123', adult: true })).http, 409);
@@ -175,7 +175,7 @@ test('8-ball shots are simulated on the server', async () => {
   assert.equal(r.frame.over, false);
   const other = r.frame.turn === 0 ? g.second : g.first;
   assert.equal((await other(`matches/${g.id}/move`, { aim: 0, power: 0.9, version: r.version })).http, 409);
-  assert.deepEqual(await g.first(`matches/${g.id}?ver=${r.version}&deadline=${r.deadline}`), { http: 200, unchanged: true });
+  assert.deepEqual(await g.first(`matches/${g.id}?ver=${r.version}&deadline=${r.deadline}`), { http: 200, unchanged: true, chatSeq: 0 });
 });
 
 test('unfinished snooker matches are closed and refunded', async () => {
@@ -206,4 +206,116 @@ test('admin controls: settings, suspension, password reset, audit', async () => 
   assert.equal((await fresh('auth/login', { email: 'bob@example.com', password: 'newpassword1' })).http, 200);
   assert.ok((await admin('admin/audit')).entries.length > 3);
   assert.ok((await alice('leaderboard')).players.length);
+});
+
+test('Connect 4 and checkers are played and checked on the server', async () => {
+  const x = await player('fourx'), y = await player('foury');
+  const c4 = await duel(x, y, 'connect4', 50);
+  const startCoins = await coins(c4.first);
+  let last;
+  for (let i = 0; i < 7; i++) {
+    const who = i % 2 ? c4.second : c4.first;
+    const { version } = await who(`matches/${c4.id}`);
+    if (i === 0) {
+      assert.equal((await c4.second(`matches/${c4.id}/move`, { column: 0, version })).http, 409);
+      assert.equal((await who(`matches/${c4.id}/move`, { column: 7, version })).http, 400);
+    }
+    last = await who(`matches/${c4.id}/move`, { column: i % 2, version });
+  }
+  assert.equal(last.status, 'finished');
+  assert.equal(last.result.reason, 'four in a row');
+  assert.equal(await coins(c4.first), startCoins + last.result.payout);
+
+  const ck = await duel(x, y, 'checkers', 20);
+  const { version } = await ck.first(`matches/${ck.id}`);
+  assert.equal((await ck.first(`matches/${ck.id}/move`, { from: 40, to: 24, version })).http, 400);
+  const moved = await ck.first(`matches/${ck.id}/move`, { from: 40, to: 33, version });
+  assert.equal(moved.moves.length, 1, moved.error);
+  const done = await ck.second(`matches/${ck.id}/resign`, {});
+  assert.equal(done.result.winner, 0);
+});
+
+test('referrer gets half the fee for two months, and a void takes it back', async () => {
+  const boss = await player('sponsor');
+  const recruit = agent(), rival = await player('rival');
+  const made = await recruit('auth/register', { name: 'recruit', email: 'recruit@example.com', password: 'password123', adult: true, ref: boss.id });
+  assert.equal(made.http, 200, made.error);
+  recruit.id = made.user.id;
+  await client.cmd('SET', 'settings', JSON.stringify({ feePercent: 10 }));
+  const winAs = async (winner, loser) => {
+    const d = await duel(winner, loser, 'chess', 100);
+    await loser(`matches/${d.id}/resign`, {});
+    return d.id;
+  };
+  const before = await coins(boss);
+  const first = await winAs(recruit, rival);
+  assert.equal(await coins(boss), before + 10, 'half of the 20 coin fee');
+  await winAs(rival, recruit); // the referred player lost: no fee from them
+  assert.equal(await coins(boss), before + 10);
+  const list = await boss('referrals');
+  assert.equal(list.total, 10);
+  assert.equal(list.people[0].name, 'recruit');
+  await client.cmd('HSET', `user:${recruit.id}`, 'refUntil', Date.now() - 1);
+  await winAs(recruit, rival);
+  assert.equal(await coins(boss), before + 10, 'nothing after the window');
+
+  await recruit(`matches/${first}/dispute`, { reason: 'this was not a fair game at all' });
+  const admin = await player('judge');
+  await client.cmd('HSET', `user:${admin.id}`, 'role', 'admin');
+  const dispute = (await admin('staff/disputes')).disputes.find(d => d.matchId === first);
+  assert.equal((await admin(`staff/disputes/${dispute.id}`, { decision: 'void', note: 'voided in test' })).http, 200);
+  assert.equal(await coins(boss), before);
+  assert.equal((await boss('referrals')).total, 0);
+
+  const found = await admin('admin/matches?game=chess&player=RECRUIT&status=finished&min=100&max=100');
+  assert.equal(found.total, 2, found.error);
+  assert.ok((await admin('admin/matches?status=void')).matches.some(m => m.id === first));
+  assert.equal((await admin('admin/matches?min=5000')).total, 0);
+  assert.equal((await rival('admin/matches')).http, 403);
+  await client.cmd('DEL', 'settings');
+});
+
+test('chat is private to the two players and limited', async () => {
+  const x = await player('chatx'), y = await player('chaty'), outsider = await player('nosy');
+  const d = await duel(x, y, 'connect4', 0);
+  const sent = await x(`matches/${d.id}/chat`, { text: '  <b>hello</b>  ' });
+  assert.equal(sent.messages[0].text, '<b>hello</b>', sent.error);
+  assert.equal((await y(`matches/${d.id}`)).chatSeq, 1);
+  assert.equal((await y(`matches/${d.id}/chat`)).messages.length, 1);
+  assert.equal((await outsider(`matches/${d.id}/chat`)).http, 403);
+  assert.equal((await outsider(`matches/${d.id}/chat`, { text: 'hi' })).http, 403);
+  assert.equal((await x(`matches/${d.id}/chat`, { text: 'a'.repeat(201) })).http, 400);
+  let status;
+  for (let i = 0; i < 12; i++) status = (await x(`matches/${d.id}/chat`, { text: 'spam' })).http;
+  assert.equal(status, 429);
+});
+
+test('loopholes stay closed', async () => {
+  const x = await player('loopx'), y = await player('loopy');
+  assert.equal((await x('matches', { game: ['chess'], stake: 0 })).http, 400);
+  assert.equal((await x('matches', { game: '__proto__', stake: 0 })).http, 400);
+  assert.equal((await x('matches', { game: 'chess', stake: -50 })).http, 400);
+  assert.equal((await x('matches', { game: 'chess', stake: '50' })).http, 400);
+
+  // Free friendlies never reach the leaderboard.
+  const free = await duel(x, y, 'chess', 0);
+  await free.second(`matches/${free.id}/resign`, {});
+  const board = async () => (await x('leaderboard')).players.map(p => p.name);
+  assert.ok(!(await board()).includes(free.first === x ? 'loopx' : 'loopy'));
+
+  // Who referred whom is not shown, and a referrer cannot judge a match they earned from.
+  const boss = await player('agentm'), kid = agent();
+  const made = await kid('auth/register', { name: 'kiddo', email: 'kiddo@example.com', password: 'password123', adult: true, ref: boss.id });
+  kid.id = made.user.id;
+  await client.cmd('HSET', `user:${boss.id}`, 'role', 'moderator');
+  await client.cmd('SET', 'settings', JSON.stringify({ feePercent: 10 }));
+  const d = await duel(kid, y, 'connect4', 100);
+  const end = await y(`matches/${d.id}/resign`, {});
+  assert.equal(end.result.referral, undefined);
+  assert.equal((await boss(`matches/${d.id}`)).result.referral, undefined);
+  assert.ok((await board()).includes('kiddo'));
+  await y(`matches/${d.id}/dispute`, { reason: 'please check this result' });
+  const dispute = (await boss('staff/disputes')).disputes.find(q => q.matchId === d.id);
+  assert.equal((await boss(`staff/disputes/${dispute.id}`, { decision: 'uphold', note: 'fine' })).http, 403);
+  await client.cmd('DEL', 'settings');
 });

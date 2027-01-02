@@ -60,3 +60,41 @@ test('random frames keep balls apart, on the table, and always finish', () => {
     }
   }
 });
+
+test('a soft break stands: no re-rack and the turn passes', async () => {
+  const { newFrame, takeShot } = await import('../public/js/shared/pool.js');
+  for (const power of [0.03, 0.2, 0.5]) {
+    const after = takeShot(newFrame(), { aim: 0, power });
+    assert.doesNotMatch(after.note, /re-?rack|illegal/i);
+    assert.equal(after.isBreak, false);
+    assert.equal(after.turn, 1);
+  }
+});
+
+test('checkers: forced capture, double jump, crowning and draw', async () => {
+  const ck = await import('../public/js/shared/checkers.js');
+  const empty = extra => ({ ...ck.newGame(), board: Array(64).fill(null), ...extra });
+  const g = empty();
+  g.board[56] = { p: 0, k: false }; g.board[49] = { p: 1, k: false }; g.board[35] = { p: 1, k: false };
+  g.board[62] = { p: 0, k: false }; g.board[7] = { p: 1, k: false };
+  assert.deepEqual(ck.legalMoves(g).map(m => [m.from, m.to]), [[56, 42]]);
+  const hop = ck.playMove(g, { from: 56, to: 42 });
+  assert.equal(hop.turn, 0); assert.equal(hop.chain, 42);
+  assert.equal(ck.playMove(hop, { from: 62, to: 53 }), null);
+  const done = ck.playMove(hop, { from: 42, to: 28 });
+  assert.equal(done.turn, 1);
+  const kings = empty({ quiet: ck.QUIET_LIMIT - 1 });
+  kings.board[56] = { p: 0, k: true }; kings.board[7] = { p: 1, k: true };
+  const drawn = ck.playMove(kings, { from: 56, to: 49 });
+  assert.ok(drawn.over); assert.equal(drawn.winner, null);
+});
+
+test('connect 4: a full random board always ends', async () => {
+  const c4 = await import('../public/js/shared/connect4.js');
+  for (let n = 0; n < 200; n++) {
+    let g = c4.newGame();
+    while (!g.over) g = c4.playMove(g, Math.floor(Math.random() * 7)) || g;
+    assert.ok(g.count <= 42);
+    assert.equal(c4.playMove(g, 0), null);
+  }
+});
