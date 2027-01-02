@@ -13,6 +13,8 @@ async function load() {
       h('p', { class: 'muted' }, `Filed by ${d.by} · stake ${d.match.stake} · ${d.match.reason}`
         + (d.match.shots ? ` · ${d.match.shots} shots` : '') + (d.match.moves ? ` · ${d.match.moves} moves` : '')),
       h('p', {}, d.reason),
+      d.chat.length ? h('details', {}, h('summary', {}, `Match chat (${d.chat.length})`),
+        d.chat.map(c => h('p', {}, h('b', {}, `${c.name}: `), c.text))) : '',
       d.status === 'open'
         ? h('div', { class: 'row' }, note, h('button', { class: 'btn alt', onclick: () => decide('uphold') }, 'Keep result'),
           h('button', { class: 'btn danger', onclick: () => confirm('Void the match and return both stakes?') && decide('void') }, 'Void match'))

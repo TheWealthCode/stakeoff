@@ -3,7 +3,7 @@ let audio = null, on = true;
 addEventListener('pointerdown', () => { audio ||= new AudioContext(); audio.resume(); });
 export const soundOn = () => on;
 export const toggleSound = () => (on = !on);
-export function tone(freq, length, volume) {
+export function tone(freq, length, volume = 0.06) {
   if (!on || !audio) return;
   const now = audio.currentTime, osc = audio.createOscillator(), gain = audio.createGain();
   osc.type = 'triangle'; osc.frequency.value = freq;

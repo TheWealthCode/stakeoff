@@ -27,14 +27,44 @@ async function dashboard(tab) {
 
 async function overview(body) {
   const s = await api('admin/stats');
+  const matches = h('section');
   body.replaceChildren(h('div', { class: 'grid' }, [['Players', s.users], ['Matches created', s.matches],
-    ['Open challenges', s.open], ['Disputes filed', s.disputes], ['Fee coins', s.fees]].map(([k, v]) =>
-    h('div', { class: 'card' }, h('p', { class: 'muted' }, k), h('h2', {}, String(v))))),
-  h('h3', {}, 'Recent matches'), table(['Game', 'Players', 'Stake', 'Status', ''], s.recent.map(m => h('tr', {},
-    [m.game, m.players.join(' v '), m.stake, m.status].map(v => h('td', {}, String(v))),
-    h('td', {}, m.status === 'open' ? h('button', { class: 'btn danger', onclick: () => attempt(async () => {
-      await api(`admin/matches/${m.id}/cancel`, {}); dashboard('overview');
-    }) }, 'Cancel') : '')))));
+    ['Open challenges', s.open], ['Disputes filed', s.disputes], ['Fee coins (after referrals)', s.fees], ['Referral rewards', s.referrals]].map(([k, v]) =>
+    h('div', { class: 'card' }, h('p', { class: 'muted' }, k), h('h2', {}, String(v))))), matches);
+  await attempt(() => filterMatches(matches));
+}
+
+const GAMES = { chess: 'Chess', pool: '8-ball', connect4: 'Connect 4', checkers: 'Checkers', snooker: 'Snooker (old)' };
+
+// The filters stay in place while only the table below them is redrawn.
+async function filterMatches(section) {
+  const pick = (label, name, options) => h('label', {}, label, h('select', { name },
+    h('option', { value: '' }, 'All'), Object.entries(options).map(([v, t]) => h('option', { value: v }, t))));
+  const input = (label, name, type) => h('label', {}, label, h('input', { name, type, min: type === 'number' ? 0 : false }));
+  const results = h('div');
+  const filters = h('form', { class: 'filters card', 'aria-label': 'Filter matches' }, pick('Game', 'game', GAMES),
+    input('Player', 'player', 'search'), input('Stake from', 'min', 'number'), input('Stake to', 'max', 'number'),
+    pick('Status', 'status', { finished: 'Finished', cancelled: 'Cancelled', active: 'Active', open: 'Open', void: 'Void' }),
+    h('button', { type: 'reset', class: 'btn alt' }, 'Clear'));
+  let latest = 0, timer;
+  const load = () => attempt(async () => {
+    const request = ++latest;
+    const data = await api(`admin/matches?${new URLSearchParams(new FormData(filters))}`);
+    if (request !== latest) return; // a newer filter is already on its way
+    results.replaceChildren(
+      h('p', { class: 'muted' }, `Showing ${data.matches.length} of ${data.total} matching · searched the newest ${data.searched}`),
+      table(['Game', 'Players', 'Stake', 'Status', 'Date', ''], data.matches.map(m => h('tr', {},
+        [GAMES[m.game] || m.game, m.players.join(' v '), m.stake, m.status, new Date(m.created).toLocaleDateString()].map(v => h('td', {}, String(v))),
+        h('td', {}, m.status === 'open' ? h('button', { class: 'btn danger small', onclick: () => attempt(async () => {
+          await api(`admin/matches/${m.id}/cancel`, {}); load();
+        }) }, 'Cancel') : '')))));
+  });
+  const later = () => { clearTimeout(timer); timer = setTimeout(load, 300); };
+  filters.addEventListener('input', later);
+  filters.addEventListener('submit', e => { e.preventDefault(); load(); });
+  filters.addEventListener('reset', () => setTimeout(load));
+  section.replaceChildren(h('h3', {}, 'Matches'), filters, results);
+  await load();
 }
 
 async function users(body) {

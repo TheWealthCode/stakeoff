@@ -45,16 +45,39 @@ export function onSubmit(form, fn) {
   });
 }
 
+export const VERSION = '0.1.2';
+
+function themeButton() {
+  const root = document.documentElement;
+  const label = () => (root.dataset.theme === 'light' ? '🌙 Dark' : '☀️ Light');
+  const button = h('button', { type: 'button', class: 'btn alt small theme-toggle', 'aria-label': 'Switch between dark and light theme', onclick: () => {
+    root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+    try { localStorage.setItem('so-theme', root.dataset.theme); } catch { /* not remembered */ }
+    button.textContent = label();
+  } }, label());
+  return button;
+}
+
+// The invite code from a referral link is kept until the visitor signs up.
+export function referralCode() {
+  const code = new URLSearchParams(location.search).get('ref');
+  try {
+    if (code) localStorage.setItem('so-ref', code);
+    return code || localStorage.getItem('so-ref');
+  } catch { return code; }
+}
+
 // Header and footer on every page. Resolves to the /me response.
 export async function layout() {
   const page = location.pathname.split('/').pop() || 'index.html';
   const link = (href, label) => h('a', { href: `/${href}`, 'aria-current': page === href ? 'page' : false }, label);
   const nav = h('nav', { 'aria-label': 'Main' }, link('play.html', 'Play'), link('leaderboard.html', 'Leaderboard'), link('learn.html', 'Learn chess'));
-  document.body.prepend(h('header', { class: 'site' }, h('a', { class: 'brand', href: '/' }, h('span', {}, 'S'), 'StakeOff'), nav));
+  document.body.prepend(h('header', { class: 'site' }, h('a', { class: 'brand', href: '/' }, h('span', {}, 'S'), 'StakeOff'), nav, themeButton()));
+  referralCode();
   document.body.append(h('footer', { class: 'site' },
     h('p', {}, 'STAKEOFF · PLAY · COMPETE · WIN'),
     h('p', {}, 'Coins are virtual. They cannot be bought, sold or cashed out. 18+ only.'),
-    h('p', {}, '<<<K3NNYBR0WN-THE WEALTH CODE>>>')));
+    h('p', {}, '<<<K3NNYBR0WN-THE WEALTH CODE>>>'), h('p', {}, `Version ${VERSION}`)));
   const me = await api('me').catch(() => ({ user: null, offline: true }));
   if (me.user) {
     if (me.user.role !== 'player') nav.append(link('staff.html', 'Disputes'));

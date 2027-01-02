@@ -4,13 +4,22 @@ import { poolTable, playerCards, fillNames } from './table.js';
 import { copyInvite } from './share.js';
 import { replay, newGame, playMove, gameStatus } from './shared/chess.js';
 import { newFrame } from './shared/pool.js';
+import * as c4 from './shared/connect4.js';
+import * as ck from './shared/checkers.js';
+import { connect4Board } from './connect4.js';
+import { checkersBoard } from './checkers.js';
+import { connect4Move, checkersMove } from './ai.js';
+import { matchChat } from './chat.js';
 
 const app = $('#app');
 const params = new URLSearchParams(location.search);
 const me = await layout();
+const GAME = { chess: 'Chess', pool: '8-ball', connect4: 'Connect 4', checkers: 'Checkers', snooker: 'Snooker (retired)' };
+const PLAYABLE = ['chess', 'pool', 'connect4', 'checkers'];
+const SIDES = { chess: ['white', 'black'], checkers: ['white', 'black'], connect4: ['red', 'gold'] };
+const BOARDS = { connect4: { engine: c4, make: connect4Board }, checkers: { engine: ck, make: checkersBoard } };
 // Each game keeps its own look.
-const setTheme = game => document.body.classList.toggle('theme-pool', game === 'pool');
-const GAME = { chess: 'Chess', pool: '8-ball', snooker: 'Snooker (retired)' };
+const setTheme = game => { for (const g of PLAYABLE) document.body.classList.toggle(`theme-${g}`, g === game); };
 
 if (params.has('practice')) practice(params.get('practice'));
 else if (params.has('match') && me.user) matchPage(encodeURIComponent(params.get('match')));
@@ -19,10 +28,9 @@ else lobby();
 // ---------- Lobby ----------
 async function lobby() {
   const practiceLinks = h('div', { class: 'row' },
-    h('a', { class: 'btn alt', href: '?practice=chess' }, 'Practise chess'),
-    h('a', { class: 'btn alt', href: '?practice=pool' }, 'Practise 8-ball'));
+    PLAYABLE.map(g => h('a', { class: 'btn alt', href: `?practice=${g}` }, `Practise ${GAME[g]}`)));
   const intro = h('section', {}, h('h1', {}, 'Play'),
-    h('p', { class: 'muted' }, 'Practice is two players on one device: no account, no coins.'), practiceLinks);
+    h('p', { class: 'muted' }, 'Practice needs no account and no coins. Play a friend on this device, or the computer at Connect 4 and checkers.'), practiceLinks);
   if (!me.user) {
     app.replaceChildren(intro, h('section', { class: 'card' }, h('h2', {}, 'Challenge real players'),
       h('a', { class: 'btn', href: `/account.html${params.has('match') ? `?match=${encodeURIComponent(params.get('match'))}` : ''}` },
@@ -31,7 +39,8 @@ async function lobby() {
   }
   const settings = await attempt(() => api('settings')) || {};
   const form = h('form', { class: 'card' }, h('h3', {}, 'New challenge'),
-    h('label', {}, 'Game', h('select', { name: 'game' }, h('option', { value: 'chess' }, 'Chess'), h('option', { value: 'pool' }, '8-ball'))),
+    h('label', {}, 'Game', h('select', { name: 'game' }, PLAYABLE.map(g =>
+      h('option', { value: g, selected: g === params.get('game') }, GAME[g])))),
     h('label', {}, `Stake in coins (0 for a friendly, otherwise ${settings.minStake}–${settings.maxStake})`,
       h('input', { name: 'stake', type: 'number', min: 0, max: settings.maxStake, step: 1, value: 0, required: true })),
     h('p', { class: 'muted' }, `${settings.turnMinutes} minutes per turn.${settings.feePercent ? ` ${settings.feePercent}% fee on winnings.` : ''}`),
@@ -68,13 +77,15 @@ async function lobby() {
 }
 
 // ---------- Practice (same device) ----------
-function practice(kind) {
+function practice(wanted) {
+  const kind = PLAYABLE.includes(wanted) ? wanted : 'chess';
   const isPool = kind === 'pool';
   setTheme(kind);
   const stage = h('div'), side = h('aside', { class: 'card' });
   app.replaceChildren(h('p', {}, h('a', { href: '/play.html' }, '← Back')),
-    h('h2', {}, `Practice ${isPool ? '8-ball' : 'chess'}`), h('div', { class: isPool ? 'pool-layout' : 'game-layout' }, stage, side));
+    h('h2', {}, `Practice ${GAME[kind]}`), h('div', { class: isPool ? 'pool-layout' : 'game-layout' }, stage, side));
   if (isPool) return practicePool(stage, side);
+  if (BOARDS[kind]) return practiceBoard(kind, stage, side);
   const moves = [];
   let game = newGame();
   const board = chessBoard(stage, move => {
@@ -89,6 +100,49 @@ function practice(kind) {
         h('button', { class: 'btn alt', onclick: () => { moves.length = 0; game = newGame(); draw(); } }, 'New game')));
   };
   draw();
+}
+
+// Connect 4 and checkers: against the computer or a friend on this device.
+function practiceBoard(kind, stage, side) {
+  const { engine, make } = BOARDS[kind], isC4 = kind === 'connect4';
+  const modes = isC4 ? [['1', 'Easy computer'], ['4', 'Medium computer'], ['7', 'Hard computer'], ['0', 'Two players']]
+    : [['1', 'Play the computer'], ['0', 'Two players']];
+  const mode = h('select', { 'aria-label': 'Opponent' }, modes.map(([v, t]) => h('option', { value: v, selected: v === (isC4 ? '4' : '1') }, t)));
+  const status = h('p', { 'aria-live': 'polite' }), scores = h('p', { class: 'muted' });
+  let game, round = 0, score = [0, 0];
+  const versus = () => Number(mode.value) > 0;
+  const names = () => (versus() ? ['You', 'Computer'] : SIDES[kind].map(s => s[0].toUpperCase() + s.slice(1)));
+  const board = make(stage, move => { if (!(versus() && game.turn === 1)) apply(move); });
+
+  function draw() {
+    board.render(game, { interactive: !game.over && !(versus() && game.turn === 1), side: versus() ? 0 : undefined });
+    const [a, b] = names();
+    scores.textContent = `${a} ${score[0]} · ${b} ${score[1]}`;
+    status.textContent = game.over
+      ? (game.winner === null ? `Draw: ${game.reason}.` : `${names()[game.winner]}${versus() && !game.winner ? ' win' : ' wins'}!`)
+      : game.chain !== undefined && game.chain !== null ? 'Keep jumping!'
+        : versus() ? (game.turn === 0 ? 'Your turn' : 'Computer is thinking…') : `${names()[game.turn]} to play`;
+  }
+  function apply(move) {
+    const next = engine.playMove(game, move);
+    if (!next) return;
+    game = next;
+    if (game.over && game.winner !== null) score[game.winner]++;
+    draw();
+    think();
+  }
+  function think() {
+    if (!versus() || game.turn !== 1 || game.over) return;
+    const current = round;
+    setTimeout(() => {
+      if (current === round && stage.isConnected) apply(isC4 ? connect4Move(game, Number(mode.value)) : checkersMove(game));
+    }, 650);
+  }
+  function restart() { round++; game = engine.newGame(); draw(); }
+  mode.addEventListener('change', () => { score = [0, 0]; restart(); });
+  side.replaceChildren(h('label', {}, 'Opponent', mode), status, scores,
+    h('button', { type: 'button', class: 'btn alt', onclick: restart }, 'New game'));
+  restart();
 }
 
 async function practicePool(stage, side) {
@@ -122,7 +176,9 @@ function chessStatus(game, names) {
 // ---------- Online match ----------
 function matchPage(matchId) {
   const stage = h('div'), side = h('aside', { class: 'card' }), title = h('h2'), layoutBox = h('div', {}, stage, side);
-  app.replaceChildren(h('p', {}, h('a', { href: '/play.html' }, '← Lobby')), title, layoutBox);
+  const chatBox = h('div', { class: 'chat-box' });
+  let chat = null;
+  app.replaceChildren(h('p', {}, h('a', { href: '/play.html' }, '← Lobby')), title, layoutBox, chatBox);
   let m = null, component = null, busy = false, sending = false, clock = null, offset = 0;
 
   // One action at a time, so a double click cannot send a second move.
@@ -159,6 +215,20 @@ function matchPage(matchId) {
         side: m.side, lastMove: m.moves.at(-1) });
       status = active ? chessStatus(game, names) : '';
       extra = moveList(game);
+    } else if (BOARDS[m.game]) {
+      const { engine, make } = BOARDS[m.game];
+      const game = engine.replay(m.moves);
+      const options = () => ({ side: m.side, interactive: m.status === 'active' && engine.replay(m.moves).turn === m.side });
+      component ||= make(stage, async move => {
+        const body = m.game === 'connect4' ? { column: move } : move;
+        // A refused move hands the board back.
+        if (!await act('move', { ...body, version: m.version })) component.render(engine.replay(m.moves), options());
+      });
+      component.render(game, options());
+      if (active) {
+        status = `${names[game.turn]} to move (${SIDES[m.game][game.turn]})`;
+        if (game.chain !== undefined && game.chain !== null) status += ': keep jumping!';
+      }
     } else {
       const canShoot = () => m.status === 'active' && m.frame.turn === m.side;
       try {
@@ -197,7 +267,7 @@ function matchPage(matchId) {
       button('Resign', () => confirm('Resign this match?') && act('resign'), 'danger');
     }
     side.replaceChildren(
-      h('p', {}, m.players.length > 1 ? (m.game === 'chess' ? `${names[0]} (white) v ${names[1]} (black)` : names.join(' v ')) : `Created by ${names[0]}`),
+      h('p', {}, m.players.length > 1 ? names.map((n, i) => (SIDES[m.game] ? `${n} (${SIDES[m.game][i]})` : n)).join(' v ') : `Created by ${names[0]}`),
       h('p', { 'aria-live': 'polite' }, h('b', {}, status)), clock, ...(extra ? [extra] : []), buttons);
     if (m.status === 'finished' && m.side >= 0 && !m.dispute) {
       const form = h('form', {}, h('label', {}, 'Problem with this result? (48 hours)',
@@ -223,12 +293,18 @@ function matchPage(matchId) {
         const query = m?.status === 'active' ? `?ver=${m.version}&deadline=${m.deadline}` : '';
         const next = await api(`matches/${matchId}${query}`);
         if (!next.unchanged && !(next.version <= m?.version)) await show(next);
+        if (m && m.side >= 0 && m.players.length === 2) {
+          chat ||= matchChat(chatBox, matchId);
+          chat.sync(next.chatSeq, me.user.id, chatOpen());
+        }
       } catch (e) {
         toast(e.message, true);
         if (e.status === 404 || e.status === 401) return;
       } finally { busy = false; }
     }
-    setTimeout(poll, m && ['finished', 'cancelled', 'void'].includes(m.status) ? 15000 : 2500);
+    const over = m && ['finished', 'cancelled', 'void'].includes(m.status);
+    setTimeout(poll, !over ? 2500 : chatOpen() ? 5000 : 15000);
   }
+  function chatOpen() { return !!m && (m.status === 'active' || (!!m.result && Date.now() + offset - m.result.at < 3600000)); }
   poll();
 }
