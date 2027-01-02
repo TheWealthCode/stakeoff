@@ -1,6 +1,6 @@
 # StakeOff
 
-Online chess and 8-ball pool with virtual-coin stakes. Static pages + one Vercel function, Redis as the only database, no npm dependencies.
+Version 0.1.2. Online chess, 8-ball, Connect 4 and checkers with virtual-coin stakes, referral rewards, match chat and dark/light themes. Static pages + one Vercel function, Redis as the only database, no npm dependencies.
 
 ## Deploy (GitHub + Vercel)
 1. Push this folder to a GitHub repository.
@@ -28,14 +28,18 @@ Online chess and 8-ball pool with virtual-coin stakes. Static pages + one Vercel
 
 ## Game rules
 - **Chess:** full rules, checked on the server.
-- **8-ball:** 3D top-down table. Ball in hand after fouls, call a pocket for the 8, illegal breaks are re-racked. A frame is drawn after 150 shots. Every shot is simulated on the server. three.js (MIT) is bundled in `public/js/vendor`.
+- **8-ball:** 3D top-down table. Ball in hand after fouls, call a pocket for the 8, every break stands. A frame is drawn after 150 shots. Every shot is simulated on the server. three.js (MIT) is bundled in `public/js/vendor`.
 - Old unfinished snooker matches are cancelled and their stakes returned the first time they are opened.
+- **Connect 4:** four in a row wins; a full board is a draw.
+- **Checkers:** capturing is compulsory, multi-jumps continue, kings move one square any way, crowning ends the turn. Draw after 40 moves each with no capture or advance.
+- **Referrals:** for 2 months after signing up through a link, half of the fee from each match the new player wins goes to the referrer. Voiding a match takes it back.
+- **Leaderboard:** only staked wins count.
 - Running out of turn time loses (in chess, a lone king cannot win on time: it is a draw). It is applied the next time either player opens the site.
 
 ## Redis keys
 `user:{id}`, `email:{email}`, `name:{name}`, `users`, `bal:{id}`, `ledger:{id}`, `notes:{id}`, `session:{hash}`, `reset:{id}`,
 `match:{id}`, `matchver:{id}`, `matches:open|all|finished`, `mine:{id}`, `live:{id}`, `dispute:{id}`, `disputes`,
-`leaderboard`, `settings`, `audit`, `stats:fees`, `admin:claimed`, `rl:{key}`
+`leaderboard`, `referrals:{id}`, `refearn:{id}`, `chat:{matchId}`, `chatseq:{matchId}`, `stats:referrals`, `settings`, `audit`, `stats:fees`, `admin:claimed`, `rl:{key}`
 
 Coin changes and match results are written in one Lua transaction.
 
@@ -44,5 +48,6 @@ Coin changes and match results are written in one Lua transaction.
 - **Cheating:** moves are validated, but the server cannot tell whether a player is using a chess engine.
 - **Redis usage:** an open live match polls every 2.5 s (about 4,300 commands per hour per viewer). Check your plan's limit.
 - **Backups:** turn on your provider's backups; Redis holds everything.
+- **Multiple accounts:** one person can open several accounts to collect welcome coins or refer themselves. Sign-ups are rate limited per network, but stopping this fully needs phone or identity checks.
 - No email sending: password resets use one-time codes issued by an admin.
 - Admin user search covers the newest 500 accounts.
