@@ -3,24 +3,36 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="StakeOff: play chess and 8-ball against real opponents with virtual coins.">
+  <meta name="description" content="StakeOff: play chess, 8-ball, Connect 4 and checkers against real opponents with virtual coins.">
   <title>StakeOff — Your skills. Your stakes.</title>
   <link rel="icon" href="/favicon.svg">
+  <script src="/js/theme.js"></script>
   <link rel="stylesheet" href="/css/site.css">
 </head>
 <body>
   <main class="wrap">
-    <section class="hero">
-      <p class="eyebrow">The beginning of an online revolution</p>
-      <h1>Your skills. Your stakes.<br>Your victory.</h1>
-      <p>Welcome to StakeOff, where your mentality is truly put to the test. Challenge real players at chess and 8-ball pool and compete for virtual coins.</p>
-      <div class="row"><a class="btn" href="/play.html">Play now</a><a class="btn alt" href="/account.html">Create account</a></div>
+    <section class="banner">
+      <div>
+        <p class="eyebrow">Four games · One arena</p>
+        <h1>Pick your game.<br>Back your <em>skill.</em></h1>
+        <p>Challenge real players at chess, 8-ball, Connect 4 and checkers. Put virtual coins on the line and talk your talk while you play.</p>
+        <div class="row"><a class="btn" href="/play.html">Play now</a><a class="btn alt" href="/account.html">Create account</a></div>
+        <p class="perk">Invite friends and get half of the fee from every match they win, for their first 2 months.</p>
+      </div>
+      <div class="mosaic">
+        <a href="/play.html?practice=chess"><img src="/images/chess.jpg" alt="A pawn on the corner of a chess board"><span>Chess</span></a>
+        <a href="/play.html?practice=pool"><img src="/images/pool.jpg" alt="A racked set of pool balls and two cues"><span>8-Ball</span></a>
+        <a href="/play.html?practice=connect4"><img src="/images/connect4.jpg" alt="A Connect 4 frame filled with black and white discs"><span>Connect 4</span></a>
+        <a href="/play.html?practice=checkers"><img src="/images/checkers.jpg" alt="Black and white pieces on a wooden checkers board"><span>Checkers</span></a>
+      </div>
     </section>
     <section>
       <h2>Choose your arena</h2>
       <div class="grid">
-        <article class="card arena reveal"><img src="/images/chess.jpg" alt="Chess pieces on a board"><h3>♟ Chess Arena</h3><p class="muted">Think ahead. Outsmart your opponent. Every move counts.</p></article>
-        <article class="card arena reveal"><img src="/images/pool.jpg" alt="A cue behind a pool ball"><h3>🎱 8-Ball Arena</h3><p class="muted">Aim, pull the cue back and clear your set before the 8-ball.</p></article>
+        <a class="card arena reveal" href="/play.html?game=chess"><img src="/images/chess.jpg" alt="" loading="lazy"><h3>Chess</h3><p class="muted">Think ahead. Outsmart your opponent. Every move counts.</p></a>
+        <a class="card arena reveal" href="/play.html?game=pool"><img src="/images/pool.jpg" alt="" loading="lazy"><h3>8-Ball</h3><p class="muted">Aim, pull the cue back and clear your set before the 8-ball.</p></a>
+        <a class="card arena reveal" href="/play.html?game=connect4"><img src="/images/connect4.jpg" alt="" loading="lazy"><h3>Connect 4</h3><p class="muted">Drop, block and line up four before they do.</p></a>
+        <a class="card arena reveal" href="/play.html?game=checkers"><img src="/images/checkers.jpg" alt="" loading="lazy"><h3>Checkers</h3><p class="muted">Jump, crown your kings and leave your opponent no move.</p></a>
       </div>
     </section>
     <section>
@@ -35,7 +47,7 @@
       <h2>How it works</h2>
       <ol class="grid steps">
         <li class="card reveal"><h3>Create your account</h3><p class="muted">Sign up and receive your welcome coins.</p></li>
-        <li class="card reveal"><h3>Choose your game</h3><p class="muted">Chess or 8-ball.</p></li>
+        <li class="card reveal"><h3>Choose your game</h3><p class="muted">Chess, 8-ball, Connect 4 or checkers.</p></li>
         <li class="card reveal"><h3>Set your stake</h3><p class="muted">Pick how many coins the match is worth.</p></li>
         <li class="card reveal"><h3>Find an opponent</h3><p class="muted">Open a challenge or join one.</p></li>
         <li class="card reveal"><h3>Play to win</h3><p class="muted">Both stakes are held until the match ends.</p></li>
